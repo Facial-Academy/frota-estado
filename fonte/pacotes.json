@@ -5,14 +5,14 @@
       "alvos": [
         "*"
       ],
-      "url": "https://raw.githubusercontent.com/Facial-Academy/frota-estado/main/pacotes/pacote-frota-6ec72bcc.json.gz",
-      "sha256": "6ec72bcc3af408973e31056a6f3f785d41f636eaeaac11c0d4f672781435b689",
-      "bytes": 418825,
-      "manifestoSha256": "4c16dcb54f03d4fae472f683d184fc1596b23c65ec2d1225324d9e6d16d010c2",
-      "versao": "nexo 2.24.1+d0c6da27 · gdrive 0.8.0+4c154a8f",
-      "seq": 202612061332,
+      "url": "https://raw.githubusercontent.com/Facial-Academy/frota-estado/main/pacotes/pacote-frota-eff6d16e.json.gz",
+      "sha256": "eff6d16e99b97895dbb7cf61eb90365558f0a0b04ad8252260612eac761883dd",
+      "bytes": 422427,
+      "manifestoSha256": "1e0348765c54aef9374d31885656f50e3af698983cdaa59ae4b7c10a9dd0e344",
+      "versao": "nexo 2.24.1+d0c6da27 · gdrive 0.9.0+0b398b37",
+      "seq": 202612071631,
       "chave": "pacote-2026-11",
-      "assinatura": "DkoqmtCJ9XyX/zqbIgAZOqfLktEC2j1DdqGvBtkaxVf0G1jr3j9wS9wm3HJkpcZdcD5QII3zUUfgzyJnmX8fCQ=="
+      "assinatura": "wt+JewrhElrOuDktUbgxJK+ExeuyKG6jyUyb1omRai5z3bSJ2G8qQdkfG0KnOFrJ5D7tOdw+yuEyXTYGslGXCA=="
     }
   ]
 }
