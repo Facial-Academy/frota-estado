@@ -1,0 +1,215 @@
+name: Robô próprio
+# Trava do robô hospedado no repositório PÚBLICO frota-estado (item 1068, 16/12/2026): o ruleset de organização
+# `robo-proprio` não alcança este repositório, e aqui há push direto na main (renovar e "Publicar pacote da frota"),
+# então a trava é este check em todo push e PR: reprova workflow novo ou alterado com job em robô hospedado do GitHub
+# (ubuntu-*, windows-*, macos-*). Cópia do workflow do Facial-Academy/quality-gates (o script vem byte a byte de
+# scripts/ci/runs-on-proprio.mjs do lead-vision-buddy; mudou lá, mude aqui). PR de fork não roda: o porteiro nunca
+# acorda robô para código de fork em repositório público. Manual: docs/ci-runner-proprio.md do lead-vision-buddy.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  runs-on:
+    name: Robô próprio (runs-on)
+    runs-on: facial-ci-jit
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: js-yaml (versão fixa)
+        run: npm install --silent --no-audit --no-fund --ignore-scripts --prefix "$RUNNER_TEMP/runs-on-yaml" js-yaml@4.1.0
+
+      - name: Conferir o runs-on dos workflows alterados
+        env:
+          RUNS_ON_PROPRIO_RODAR: "1"
+          RUNS_ON_YAML_DIR: ${{ runner.temp }}/runs-on-yaml
+          EXCECOES: |
+            {}
+          CHECAR: |
+            // Reprova workflow NOVO ou ALTERADO com job em robô hospedado do GitHub (ubuntu-*, windows-*, macos-*).
+            // Lê .github/workflows do checkout; "alterado" = diferença entre --base (padrão HEAD^1) e HEAD.
+            // Exceção só com motivo, na lista EXCECOES (JSON {"dono/repo:arquivo.yml#job": "motivo"}; sem "#job" vale o arquivo).
+            import { readFileSync, readdirSync, existsSync, appendFileSync } from "node:fs";
+            import { execFileSync } from "node:child_process";
+            import { createRequire } from "node:module";
+            import { join } from "node:path";
+
+            const HOSPEDADO = /^(ubuntu|windows|macos)-/i;
+            const PASTA = ".github/workflows";
+            // Sem a sequência cifrão-chave-chave literal neste arquivo: ele vai inline num workflow, e o GitHub avaliaria a
+            // expressão dentro do texto (com uma vazia, o arquivo inteiro fica inválido; medido em quality-gates#93).
+            const EXPR = (t) => "$" + "{{ " + t + " }}";
+            const AJUDA =
+              `Use um robô próprio: \`runs-on: ${EXPR("vars.CI_RUNNER || 'facial-ci-jit'")}\` (Facial-Academy) ou ` +
+              `\`${EXPR("vars.CI_RUNNER || 'leadhero-ci'")}\` (jeffogranetto); job com Docker, \`services:\`, \`container:\` ou sudo: ` +
+              `\`${EXPR("vars.CI_RUNNER_DOCKER || 'leadhero-ci-docker'")}\`. Manual: docs/ci-runner-proprio.md do lead-vision-buddy. ` +
+              "Exceção só com motivo, na lista EXCECOES do workflow runs-on-proprio.yml (quality-gates na Facial, lead-vision-buddy nos pessoais).";
+
+            // Strings entre aspas simples de uma expressão de workflow ('' é a aspa escapada).
+            function literais(expr) {
+              return [...expr.matchAll(/'((?:[^']|'')*)'/g)].map((m) => m[1].replace(/''/g, "'"));
+            }
+
+            function valoresDaMatrix(matrix, chave) {
+              if (!matrix || typeof matrix !== "object") return null; // matrix por expressão (fromJSON): não dá para ler
+              const vals = [];
+              if (chave in matrix) vals.push(...(Array.isArray(matrix[chave]) ? matrix[chave] : [matrix[chave]]));
+              for (const inc of Array.isArray(matrix.include) ? matrix.include : []) if (inc && chave in inc) vals.push(inc[chave]);
+              return vals.length ? vals : null;
+            }
+
+            // Rótulos que o runs-on PODE pedir. `duvida` = não dá para saber pelo arquivo.
+            export function rotulosPossiveis(valor, job = {}) {
+              if (valor == null) return { rotulos: [], duvida: null };
+              if (Array.isArray(valor)) {
+                const r = { rotulos: [], duvida: null };
+                for (const v of valor) {
+                  const s = rotulosPossiveis(v, job);
+                  r.rotulos.push(...s.rotulos);
+                  r.duvida ||= s.duvida;
+                }
+                return r;
+              }
+              if (typeof valor === "object") {
+                if (valor.labels != null) return rotulosPossiveis(valor.labels, job);
+                return { rotulos: [], duvida: "runs-on só com `group`, sem `labels`" };
+              }
+              const s = String(valor).trim();
+              const exprs = [...s.matchAll(/\$\{\{([\s\S]*?)\}\}/g)].map((m) => m[1]);
+              if (!exprs.length) return { rotulos: [s], duvida: null };
+              const r = { rotulos: [], duvida: null };
+              const fixo = s.replace(/\$\{\{[\s\S]*?\}\}/g, "").trim();
+              if (fixo) r.rotulos.push(fixo);
+              for (const expr of exprs) {
+                const lits = literais(expr);
+                r.rotulos.push(...lits);
+                const chaves = [...expr.matchAll(/\bmatrix\.([A-Za-z0-9_-]+)/g)].map((m) => m[1]);
+                for (const chave of chaves) {
+                  const vals = valoresDaMatrix(job.strategy?.matrix, chave);
+                  if (vals === null) {
+                    r.duvida ||= `\`matrix.${chave}\` sem valores escritos no arquivo`;
+                    continue;
+                  }
+                  const sub = rotulosPossiveis(vals, job);
+                  r.rotulos.push(...sub.rotulos);
+                  r.duvida ||= sub.duvida;
+                }
+                if (!lits.length && !chaves.length) r.duvida ||= "runs-on só de variável, sem rótulo padrão escrito (`vars.X || 'rótulo'`)";
+              }
+              return r;
+            }
+
+            // Donos cujo workflow reutilizável é conferido por esta mesma trava no repositório dele.
+            const DONOS = ["facial-academy", "jeffogranetto", "fsc-instituto", "karine-rizzardi"];
+
+            // Veredito de um job: {hospedado: [rótulos], duvida} ou null quando não roda em máquina nossa para conferir.
+            export function avaliarJob(job) {
+              if (!job || typeof job !== "object") return null;
+              if (job.uses) {
+                const uses = String(job.uses).trim();
+                if (uses.startsWith("./")) return null; // o arquivo chamado é conferido quando muda
+                const dono = uses.split("/")[0].toLowerCase();
+                if (DONOS.includes(dono)) return null;
+                return { hospedado: [], duvida: `workflow reutilizável de fora (${uses}): o robô dele é escolhido lá` };
+              }
+              const { rotulos, duvida } = rotulosPossiveis(job["runs-on"], job);
+              return { hospedado: [...new Set(rotulos.filter((r) => HOSPEDADO.test(r)))], duvida };
+            }
+
+            export function motivoDaExcecao(excecoes, repo, arquivo, job) {
+              const alvo = `${repo}:${arquivo}`.toLowerCase();
+              for (const [chave, motivo] of Object.entries(excecoes)) {
+                const k = chave.toLowerCase();
+                if (k === alvo || k === `${alvo}#${String(job).toLowerCase()}`) return motivo;
+              }
+              return null;
+            }
+
+            function linhaDoJob(texto, job) {
+              const linhas = texto.split("\n");
+              const ini = linhas.findIndex((l) => new RegExp(`^\\s+["']?${job.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}["']?\\s*:`).test(l));
+              if (ini < 0) return 1;
+              const ro = linhas.findIndex((l, i) => i > ini && /^\s+runs-on\s*:/.test(l));
+              return (ro > 0 ? ro : ini) + 1;
+            }
+
+            // Avalia uma pasta de workflows. `alterados` = Set de caminhos relativos (.github/workflows/x.yml) ou null (= todos).
+            export function avaliar({ raiz, repo, excecoes, alterados, load }) {
+              const pasta = join(raiz, PASTA);
+              const erros = [];
+              const avisos = [];
+              const arquivos = existsSync(pasta) ? readdirSync(pasta).filter((f) => /\.ya?ml$/.test(f)).sort() : [];
+              for (const f of arquivos) {
+                const caminho = `${PASTA}/${f}`;
+                const novo = alterados === null || alterados.has(caminho);
+                const texto = readFileSync(join(pasta, f), "utf8");
+                let doc;
+                try {
+                  doc = load(texto);
+                } catch (e) {
+                  if (novo) erros.push({ caminho, linha: 1, texto: `YAML inválido: ${e.message.split("\n")[0]}` });
+                  continue;
+                }
+                for (const [nome, job] of Object.entries(doc?.jobs ?? {})) {
+                  const v = avaliarJob(job);
+                  if (!v || (!v.hospedado.length && !v.duvida)) continue;
+                  const motivo = motivoDaExcecao(excecoes, repo, f, nome);
+                  const linha = linhaDoJob(texto, nome);
+                  if (motivo) {
+                    avisos.push({ caminho, linha, texto: `job \`${nome}\` em robô hospedado com exceção: ${motivo}` });
+                    continue;
+                  }
+                  const o_que = v.hospedado.length
+                    ? `job \`${nome}\` pede robô hospedado do GitHub (${v.hospedado.join(", ")})`
+                    : `job \`${nome}\`: não dá para saber o robô pelo arquivo (${v.duvida})`;
+                  (novo ? erros : avisos).push({ caminho, linha, texto: novo ? o_que : `${o_que} — já estava assim, arquivo não alterado neste PR` });
+                }
+              }
+              return { erros, avisos, arquivos: arquivos.length };
+            }
+
+            function alteradosDesde(base) {
+              try {
+                const out = execFileSync("git", ["diff", "--name-only", "--diff-filter=AMR", base, "HEAD", "--", PASTA], { encoding: "utf8" });
+                return new Set(out.split("\n").filter(Boolean));
+              } catch (e) {
+                console.log(`::warning::sem a base ${base} no checkout (${String(e.message).split("\n")[0]}): confiro TODOS os workflows`);
+                return null;
+              }
+            }
+
+            function principal() {
+              const args = process.argv.slice(2);
+              const arg = (n, d) => (args.includes(n) ? args[args.indexOf(n) + 1] : d);
+              const repo = arg("--repo", process.env.GITHUB_REPOSITORY || "");
+              const raiz = arg("--raiz", ".");
+              const todos = args.includes("--todos");
+              const require = createRequire(join(process.env.RUNS_ON_YAML_DIR || process.cwd(), "x.js"));
+              const { load } = require("js-yaml");
+              const excecoes = JSON.parse(process.env.EXCECOES || "{}");
+              const alterados = todos ? null : alteradosDesde(arg("--base", "HEAD^1"));
+              const { erros, avisos, arquivos } = avaliar({ raiz, repo, excecoes, alterados, load });
+              for (const a of avisos) console.log(`::warning file=${a.caminho},line=${a.linha}::${a.texto}`);
+              for (const e of erros) console.log(`::error file=${e.caminho},line=${e.linha}::${e.texto}. ${AJUDA}`);
+              const resumo =
+                `${repo}: ${arquivos} workflow(s), ${alterados === null ? "todos conferidos" : `${alterados.size} alterado(s)`}; ` +
+                `${erros.length} reprovado(s), ${avisos.length} aviso(s).`;
+              console.log(resumo);
+              if (process.env.GITHUB_STEP_SUMMARY) {
+                const linhas = [`### Robô próprio`, resumo, ...erros.map((e) => `- ❌ ${e.caminho}:${e.linha} ${e.texto}`)];
+                if (erros.length) linhas.push("", AJUDA);
+                appendFileSync(process.env.GITHUB_STEP_SUMMARY, linhas.join("\n") + "\n");
+              }
+              process.exit(erros.length ? 1 : 0);
+            }
+
+            if (process.env.RUNS_ON_PROPRIO_RODAR === "1") principal();
+        run: node --input-type=module -e "$CHECAR"
